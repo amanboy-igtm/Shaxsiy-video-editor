@@ -35,16 +35,15 @@ import androidx.compose.ui.unit.sp
 import com.uz.layeranimator.model.ClipTransform
 import com.uz.layeranimator.model.CropBounds
 import com.uz.layeranimator.model.VideoClip
-import kotlin.math.atan2
 import kotlin.math.roundToInt
 
 enum class EditToolMode {
     NONE,
-    KEYFRAME_START, // 1-tugma: Boshlang'ich holat ramkasi
-    KEYFRAME_END,   // 1-tugma: Oxirgi holat ramkasi (boshqa rangda)
-    COLOR_ERASE,    // 2-tugma: Nuqta va lupa doirasi bilan rang o'chirish
-    CROP,           // 3-tugma: Chetlardan qirqish
-    SPEED           // 4-tugma: 0.1x - 5.0x tezlik
+    KEYFRAME_START,
+    KEYFRAME_END,
+    COLOR_ERASE,
+    CROP,
+    SPEED
 }
 
 @Composable
@@ -61,13 +60,11 @@ fun InteractivePreviewSquare(
     onConfirmCrop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var boxSize by remember { mutableStateOf(IntSize(720, 720)) }
+    var boxSize by remember { mutableStateOf(IntSize(480, 480)) }
 
-    // 2-tugma (Pipetka nuqtasi) koordinatalari (0f..1f)
     var pickerX by remember(selectedClip?.id, toolMode) { mutableFloatStateOf(0.5f) }
     var pickerY by remember(selectedClip?.id, toolMode) { mutableFloatStateOf(0.5f) }
 
-    // Nuqta ostidagi joriy rangni aniqlash
     val sampledColor: Color = remember(compositeBitmap, pickerX, pickerY) {
         if (compositeBitmap != null && compositeBitmap.width > 0 && compositeBitmap.height > 0) {
             val px = (pickerX * (compositeBitmap.width - 1)).toInt().coerceIn(0, compositeBitmap.width - 1)
@@ -86,11 +83,10 @@ fun InteractivePreviewSquare(
             .onSizeChanged { boxSize = it },
         contentAlignment = Alignment.Center
     ) {
-        // Asosiy 3 qatlamli video tasviri
         if (compositeBitmap != null) {
             Image(
                 bitmap = compositeBitmap.asImageBitmap(),
-                contentDescription = "Video oynasi",
+                contentDescription = "Preview",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
@@ -101,14 +97,13 @@ fun InteractivePreviewSquare(
                 fontSize = 14.sp
             )
         }
-
-        // 1-TUGMA: BOSH VA OXIRGI HOLAT RAMKASI (Kvadrat, burchakdan kattalashtirish, tepadan aylantirish)
-        if (selectedClip != null && (toolMode == EditToolMode.KEYFRAME_START || toolMode == EditToolMode.KEYFRAME_END)) {
+                if (selectedClip != null && (toolMode == EditToolMode.KEYFRAME_START || toolMode == EditToolMode.KEYFRAME_END)) {
             val isStart = toolMode == EditToolMode.KEYFRAME_START
             val currentTransform = if (isStart) selectedClip.startTransform else selectedClip.endTransform
-            val frameColor = if (isStart) Color(0xFF00E676) else Color(0xFFFF9100) // Boshida yashil, oxirida to'q sariq ramka
+            val frameColor = if (isStart) Color(0xFF00E676) else Color(0xFFFF9100)
 
             TransformOverlayBox(
+                isStart = isStart,
                 transform = currentTransform,
                 boxSize = boxSize,
                 frameColor = frameColor,
@@ -120,12 +115,11 @@ fun InteractivePreviewSquare(
             )
         }
 
-        // 2-TUGMA: RANGLARNI O'CHIRISH (Nuqta, tepasida kattaroq doira va "-" tugmasi)
         if (selectedClip != null && toolMode == EditToolMode.COLOR_ERASE) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
+                    .pointerInput(selectedClip.id) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
                             if (boxSize.width > 0 && boxSize.height > 0) {
@@ -138,7 +132,6 @@ fun InteractivePreviewSquare(
                 val dotOffsetX = (pickerX * boxSize.width).roundToInt()
                 val dotOffsetY = (pickerY * boxSize.height).roundToInt()
 
-                // Nuqta tepasidagi kattaroq doira (tanlanayotgan rangni ko'rsatadi)
                 Box(
                     modifier = Modifier
                         .offset {
@@ -153,7 +146,6 @@ fun InteractivePreviewSquare(
                         .border(3.dp, Color.White, CircleShape)
                 )
 
-                // Qo'l bilan harakatlantiriladigan aniq nuqta
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(dotOffsetX - 18, dotOffsetY - 18) }
@@ -171,7 +163,6 @@ fun InteractivePreviewSquare(
                     )
                 }
 
-                // Pastda "-" tugmasi (bosilganda nuqta turgan joydagi rang o'chiriladi)
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -185,7 +176,7 @@ fun InteractivePreviewSquare(
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.Remove, contentDescription = "Rangni o'chirish", tint = Color.White)
+                        Icon(Icons.Default.Remove, contentDescription = "Remove", tint = Color.White)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Rangni o'chirish (${selectedClip.removedColors.size})", color = Color.White, fontWeight = FontWeight.Bold)
                     }
@@ -195,14 +186,13 @@ fun InteractivePreviewSquare(
                             onClick = onClearRemovedColors,
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF424242))
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Qaytarish", tint = Color.White)
+                            Icon(Icons.Default.Refresh, contentDescription = "Reset", tint = Color.White)
                         }
                     }
                 }
             }
         }
 
-        // 3-TUGMA: CHETLARDAN QIRQISH (To'rtburchak tomonlarini ichkariga siljitish)
         if (selectedClip != null && toolMode == EditToolMode.CROP) {
             CropOverlayBox(
                 cropBounds = selectedClip.cropBounds,
@@ -215,6 +205,7 @@ fun InteractivePreviewSquare(
 }
 @Composable
 private fun TransformOverlayBox(
+    isStart: Boolean,
     transform: ClipTransform,
     boxSize: IntSize,
     frameColor: Color,
@@ -223,23 +214,24 @@ private fun TransformOverlayBox(
     onConfirm: () -> Unit
 ) {
     val latestTransform by rememberUpdatedState(transform)
+    val latestOnUpdate by rememberUpdatedState(onUpdate)
+
     val w = boxSize.width.toFloat().coerceAtLeast(1f)
     val h = boxSize.height.toFloat().coerceAtLeast(1f)
 
     val centerX = (w / 2f) + (transform.offsetX * w)
     val centerY = (h / 2f) + (transform.offsetY * h)
-    val rectHalfSize = (w * 0.35f * transform.scale).coerceIn(40f, w * 0.8f)
+    val rectHalfSize = (w * 0.32f * transform.scale).coerceIn(36f, w * 0.8f)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Kvadrat o'rtasidan ushlab siljitish va ramkani chizish
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(isStart) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
                         val cur = latestTransform
-                        onUpdate(
+                        latestOnUpdate(
                             cur.copy(
                                 offsetX = (cur.offsetX + dragAmount.x / w).coerceIn(-0.85f, 0.85f),
                                 offsetY = (cur.offsetY + dragAmount.y / h).coerceIn(-0.85f, 0.85f)
@@ -251,7 +243,6 @@ private fun TransformOverlayBox(
             val topLeft = Offset(centerX - rectHalfSize, centerY - rectHalfSize)
             val rectSize = Size(rectHalfSize * 2, rectHalfSize * 2)
 
-            // Asosiy kvadrat
             drawRect(
                 color = frameColor,
                 topLeft = topLeft,
@@ -259,59 +250,53 @@ private fun TransformOverlayBox(
                 style = Stroke(width = 4f)
             )
 
-            // Tepasidagi aylantirish aylanasi
-            val rotHandlePos = Offset(centerX, topLeft.y - 45f)
+            val rotHandlePos = Offset(centerX, topLeft.y - 44f)
             drawLine(color = frameColor, start = Offset(centerX, topLeft.y), end = rotHandlePos, strokeWidth = 3f)
             drawCircle(color = frameColor, radius = 18f, center = rotHandlePos)
 
-            // Burchakdagi kattalashtirish nuqtasi (pastki o'ng burchak)
             val scaleHandlePos = Offset(topLeft.x + rectSize.width, topLeft.y + rectSize.height)
             drawCircle(color = Color.White, radius = 18f, center = scaleHandlePos)
             drawCircle(color = frameColor, radius = 13f, center = scaleHandlePos)
         }
 
-        // Tepasidagi aylanadan ushlab aylantirish sensori
         Box(
             modifier = Modifier
                 .offset {
                     IntOffset(
                         x = (centerX - 42f).roundToInt(),
-                        y = (centerY - rectHalfSize - 90f).roundToInt().coerceAtLeast(0)
+                        y = (centerY - rectHalfSize - 88f).roundToInt().coerceAtLeast(0)
                     )
                 }
                 .size(56.dp)
-                .pointerInput(Unit) {
+                .pointerInput(isStart) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
                         val cur = latestTransform
-                        val angleRad = atan2(change.position.y - 28f, change.position.x - 28f)
-                        val deltaDeg = (dragAmount.x * 0.5f) + Math.toDegrees(angleRad.toDouble()).toFloat() * 0.05f
-                        onUpdate(cur.copy(rotation = (cur.rotation + deltaDeg) % 360f))
+                        val deltaDeg = (dragAmount.x * 0.6f) + (dragAmount.y * 0.3f)
+                        latestOnUpdate(cur.copy(rotation = (cur.rotation + deltaDeg) % 360f))
                     }
                 }
         )
 
-        // Burchagidan tortib kattalashtirish sensori
         Box(
             modifier = Modifier
                 .offset {
                     IntOffset(
-                        x = (centerX + rectHalfSize - 42f).roundToInt().coerceIn(0, boxSize.width - 56),
-                        y = (centerY + rectHalfSize - 42f).roundToInt().coerceIn(0, boxSize.height - 56)
+                        x = (centerX + rectHalfSize - 42f).roundToInt().coerceIn(0, (boxSize.width - 56).coerceAtLeast(0)),
+                        y = (centerY + rectHalfSize - 42f).roundToInt().coerceIn(0, (boxSize.height - 56).coerceAtLeast(0))
                     )
                 }
                 .size(56.dp)
-                .pointerInput(Unit) {
+                .pointerInput(isStart) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
                         val cur = latestTransform
-                        val scaleDelta = (dragAmount.x + dragAmount.y) / (w * 0.55f)
-                        onUpdate(cur.copy(scale = (cur.scale + scaleDelta).coerceIn(0.15f, 3.5f)))
+                        val scaleDelta = (dragAmount.x + dragAmount.y) / (w * 0.5f)
+                        latestOnUpdate(cur.copy(scale = (cur.scale + scaleDelta).coerceIn(0.15f, 3.5f)))
                     }
                 }
         )
 
-        // Yuqorida holat nomi va pastda Tasdiqlash tugmasi
         Surface(
             color = frameColor,
             shape = RoundedCornerShape(16.dp),
@@ -350,6 +335,7 @@ private fun CropOverlayBox(
     onConfirm: () -> Unit
 ) {
     val latestBounds by rememberUpdatedState(cropBounds)
+    val latestOnCrop by rememberUpdatedState(onCropUpdated)
     val w = boxSize.width.toFloat().coerceAtLeast(1f)
     val h = boxSize.height.toFloat().coerceAtLeast(1f)
 
@@ -363,18 +349,17 @@ private fun CropOverlayBox(
                     val xRatio = change.position.x / w
                     val yRatio = change.position.y / h
 
-                    // Qaysi tomondan ushlanganini aniqlab ichkariga/tashqariga surish
                     when {
-                        xRatio < 0.35f -> onCropUpdated(
+                        xRatio < 0.35f -> latestOnCrop(
                             cur.copy(left = (cur.left + dragAmount.x / w).coerceIn(0f, 0.45f))
                         )
-                        xRatio > 0.65f -> onCropUpdated(
+                        xRatio > 0.65f -> latestOnCrop(
                             cur.copy(right = (cur.right + dragAmount.x / w).coerceIn(0.55f, 1f))
                         )
-                        yRatio < 0.35f -> onCropUpdated(
+                        yRatio < 0.35f -> latestOnCrop(
                             cur.copy(top = (cur.top + dragAmount.y / h).coerceIn(0f, 0.45f))
                         )
-                        yRatio > 0.65f -> onCropUpdated(
+                        yRatio > 0.65f -> latestOnCrop(
                             cur.copy(bottom = (cur.bottom + dragAmount.y / h).coerceIn(0.55f, 1f))
                         )
                     }
