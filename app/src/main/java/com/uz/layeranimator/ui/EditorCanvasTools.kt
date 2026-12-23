@@ -1,8 +1,6 @@
 package com.uz.layeranimator.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -21,20 +19,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.uz.layeranimator.gl.MultiLayerGlPlayerView
 import com.uz.layeranimator.model.ClipTransform
 import com.uz.layeranimator.model.CropBounds
 import com.uz.layeranimator.model.VideoClip
+import com.uz.layeranimator.model.VideoProject
 import kotlin.math.roundToInt
 
 enum class EditToolMode {
@@ -48,7 +46,10 @@ enum class EditToolMode {
 
 @Composable
 fun InteractivePreviewSquare(
-    compositeBitmap: Bitmap?,
+    project: VideoProject,
+    projectVersion: Int,
+    currentTimeMs: Long,
+    isPlaying: Boolean,
     selectedClip: VideoClip?,
     toolMode: EditToolMode,
     onTransformUpdated: (isStart: Boolean, ClipTransform) -> Unit,
@@ -64,15 +65,12 @@ fun InteractivePreviewSquare(
 
     var pickerX by remember(selectedClip?.id, toolMode) { mutableFloatStateOf(0.5f) }
     var pickerY by remember(selectedClip?.id, toolMode) { mutableFloatStateOf(0.5f) }
+    var sampledColor by remember { mutableStateOf(Color.White) }
 
-    val sampledColor: Color = remember(compositeBitmap, pickerX, pickerY) {
-        if (compositeBitmap != null && compositeBitmap.width > 0 && compositeBitmap.height > 0) {
-            val px = (pickerX * (compositeBitmap.width - 1)).toInt().coerceIn(0, compositeBitmap.width - 1)
-            val py = (pickerY * (compositeBitmap.height - 1)).toInt().coerceIn(0, compositeBitmap.height - 1)
-            Color(compositeBitmap.getPixel(px, py))
-        } else {
-            Color.White
-        }
+    val colorSampleRequest: Pair<Float, Float>? = if (toolMode == EditToolMode.COLOR_ERASE) {
+        Pair(pickerX, pickerY)
+    } else {
+        null
     }
 
     Box(
@@ -83,11 +81,18 @@ fun InteractivePreviewSquare(
             .onSizeChanged { boxSize = it },
         contentAlignment = Alignment.Center
     ) {
-        if (compositeBitmap != null) {
-            Image(
-                bitmap = compositeBitmap.asImageBitmap(),
-                contentDescription = "Preview",
-                contentScale = ContentScale.Fit,
+        val hasAnyClip = remember(projectVersion) {
+            project.layers.any { it.clips.isNotEmpty() }
+        }
+
+        if (hasAnyClip) {
+            MultiLayerGlPlayerView(
+                project = project,
+                projectVersion = projectVersion,
+                currentTimeMs = currentTimeMs,
+                isPlaying = isPlaying,
+                colorSampleRequest = colorSampleRequest,
+                onColorSampled = { argb -> sampledColor = Color(argb) },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
