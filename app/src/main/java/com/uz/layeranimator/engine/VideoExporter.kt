@@ -15,7 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
-import java.nio.ByteBuffer
 
 object VideoExporter {
 
@@ -24,10 +23,10 @@ object VideoExporter {
         project: VideoProject,
         onProgress: (Float) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
-        val width = 720
-        val height = 720
-        val fps = 20
-        val bitRate = 4_500_000
+        val width = 480
+        val height = 480
+        val fps = 15
+        val bitRate = 2_500_000
         val totalDurationMs = TimelineEngine.getTotalProjectDurationMs(project)
         val totalFrames = ((totalDurationMs / 1000.0) * fps).toInt().coerceAtLeast(1)
 
@@ -37,7 +36,7 @@ object VideoExporter {
 
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
@@ -55,7 +54,7 @@ object VideoExporter {
             for (frameIdx in 0 until totalFrames) {
                 val timeMs = (frameIdx * 1000L) / fps
                 val frameBitmap = VideoFrameEngine.renderCompositeFrame(context, project, timeMs, width)
-                val yuvData = bitmapToNV12(frameBitmap, width, height)
+                val yuvData = bitmapToI420(frameBitmap, width, height)
                 frameBitmap.recycle()
 
                 val inputIndex = encoder.dequeueInputBuffer(10_000L)
@@ -87,7 +86,6 @@ object VideoExporter {
                 onProgress((frameIdx + 1).toFloat() / totalFrames.toFloat())
             }
 
-            // Yakuniy kadr signali (EOS)
             val eosInputIndex = encoder.dequeueInputBuffer(10_000L)
             if (eosInputIndex >= 0) {
                 encoder.queueInputBuffer(eosInputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -126,7 +124,6 @@ object VideoExporter {
             if (tempFile.exists()) tempFile.delete()
         }
     }
-
         private fun saveFileToGallery(context: Context, videoFile: File, displayName: String): Boolean {
         return try {
             val values = ContentValues().apply {
@@ -159,13 +156,20 @@ object VideoExporter {
         }
     }
 
-    private fun bitmapToNV12(bitmap: Bitmap, width: Int, height: Int): ByteArray {
-        val argb = IntArray(width * height)
+    /**
+     * Asl ranglarni (R, G, B -> Y, U, V) hech qanday rang almashinuvisiz I420 formatiga o'giradi.
+     */
+    private fun bitmapToI420(bitmap: Bitmap, width: Int, height: Int): ByteArray {
+        val frameSize = width * height
+        val qFrameSize = frameSize / 4
+        val yuv = ByteArray(frameSize + 2 * qFrameSize)
+
+        val argb = IntArray(frameSize)
         bitmap.getPixels(argb, 0, width, 0, 0, width, height)
-        val yuv = ByteArray(width * height * 3 / 2)
 
         var yIndex = 0
-        var uvIndex = width * height
+        var uIndex = frameSize
+        var vIndex = frameSize + qFrameSize
 
         for (j in 0 until height) {
             for (i in 0 until width) {
@@ -180,8 +184,8 @@ object VideoExporter {
                 if (j % 2 == 0 && i % 2 == 0) {
                     val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
                     val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
-                    yuv[uvIndex++] = u.coerceIn(0, 255).toByte()
-                    yuv[uvIndex++] = v.coerceIn(0, 255).toByte()
+                    yuv[uIndex++] = u.coerceIn(0, 255).toByte()
+                    yuv[vIndex++] = v.coerceIn(0, 255).toByte()
                 }
             }
         }
