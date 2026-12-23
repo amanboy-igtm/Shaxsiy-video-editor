@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.LruCache
 import com.uz.layeranimator.model.ClipTransform
 import com.uz.layeranimator.model.VideoClip
 import com.uz.layeranimator.model.VideoProject
@@ -11,73 +12,103 @@ import kotlin.math.sqrt
 
 object VideoFrameEngine {
 
-    /**
-     * Galereyadan tanlangan videoning umumiy davomiyligini (ms) aniqlaydi.
-     */
+    // Tezkor kadrlar keshi (ilova qotmasligi uchun 40 MB gacha kadrlarni xotirada saqlaydi)
+    private val frameCache = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    private val durationCache = mutableMapOf<String, Long>()
+    private var activeRetrieverUri: String? = null
+    private var activeRetriever: MediaMetadataRetriever? = null
+
+    fun clearCache() {
+        frameCache.evictAll()
+    }
+
     fun getVideoDurationMs(context: Context, uriString: String): Long {
+        durationCache[uriString]?.let { return it }
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, Uri.parse(uriString))
             val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            durationStr?.toLongOrNull() ?: 15000L
+            val dur = durationStr?.toLongOrNull() ?: 15000L
+            durationCache[uriString] = dur
+            dur
         } catch (e: Exception) {
             15000L
         } finally {
-            try {
-                retriever.release()
-            } catch (_: Exception) {
-            }
+            try { retriever.release() } catch (_: Exception) {}
         }
     }
 
-    /**
-     * Berilgan video bo'lagidan aynan kerakli vaqtdagi bitta kadrni (Bitmap) ajratib oladi.
-     */
+    @Synchronized
+    private fun getRetrieverFor(context: Context, uriString: String): MediaMetadataRetriever? {
+        if (activeRetrieverUri == uriString && activeRetriever != null) {
+            return activeRetriever
+        }
+        try { activeRetriever?.release() } catch (_: Exception) {}
+        return try {
+            val r = MediaMetadataRetriever()
+            r.setDataSource(context, Uri.parse(uriString))
+            activeRetriever = r
+            activeRetrieverUri = uriString
+            r
+        } catch (e: Exception) {
+            activeRetriever = null
+            activeRetrieverUri = null
+            null
+        }
+    }
+
     fun extractRawClipFrame(
         context: Context,
         clip: VideoClip,
         currentTimelineMs: Long,
-        targetSize: Int = 540
+        targetSize: Int = 480
     ): Bitmap? {
         val elapsedInTimeline = (currentTimelineMs - clip.timelineStartMs).coerceAtLeast(0L)
-        val sourceTimeMs = (clip.sourceStartMs + (elapsedInTimeline * clip.speed).toLong())
+        val rawSourceMs = (clip.sourceStartMs + (elapsedInTimeline * clip.speed).toLong())
             .coerceIn(clip.sourceStartMs, clip.sourceEndMs)
 
-        val retriever = MediaMetadataRetriever()
+        // Kadrni 100ms qadamga yaxlitlaymiz — shunda kesh juda tez ishlaydi
+        val quantizedSourceMs = (rawSourceMs / 100L) * 100L
+        val cacheKey = "${clip.videoUri}_${quantizedSourceMs}_$targetSize"
+
+        frameCache.get(cacheKey)?.let { cached ->
+            if (!cached.isRecycled) return cached
+        }
+
+        val retriever = getRetrieverFor(context, clip.videoUri) ?: return null
         return try {
-            retriever.setDataSource(context, Uri.parse(clip.videoUri))
             val rawBitmap = retriever.getFrameAtTime(
-                sourceTimeMs * 1000L,
+                quantizedSourceMs * 1000L,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             ) ?: return null
 
-            scaleBitmapKeepRatio(rawBitmap, targetSize)
+            val scaled = scaleBitmapKeepRatio(rawBitmap, targetSize)
+            if (scaled != rawBitmap && !rawBitmap.isRecycled) {
+                rawBitmap.recycle()
+            }
+            frameCache.put(cacheKey, scaled)
+            scaled
         } catch (e: Exception) {
             null
-        } finally {
-            try {
-                retriever.release()
-            } catch (_: Exception) {
-            }
         }
     }
-
-    /**
-     * Loyihaning berilgan vaqt nuqtasidagi (currentTimelineMs) barcha 3 ta qatlamini
-     * (0 -> eng pastki, 1 -> o'rta, 2 -> eng ustki) bitta kvadrat kadrga birlashtiradi.
-     * Shaffof qilingan ranglar o'rnidan orqadagi qatlamdagi tasvirlar ko'rinib turadi.
+        /**
+     * Uchta qatlamni (0 -> eng tagi, 1 -> o'rta, 2 -> eng usti) qat'iy tartibda birlashtiradi.
+     * Qaysi bo'lak tanlanganidan qat'i nazar, har bir video faqat o'z qatlamida ko'rinadi.
      */
     fun renderCompositeFrame(
         context: Context,
         project: VideoProject,
         currentTimelineMs: Long,
-        canvasSize: Int = 720
+        canvasSize: Int = 480
     ): Bitmap {
         val output = Bitmap.createBitmap(canvasSize, canvasSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
         canvas.drawColor(Color.BLACK)
 
-        // 0-qatlam eng tagida, 1-qatlam o'rtada, 2-qatlam eng ustida chiziladi
         for (layerIndex in 0..2) {
             val layer = project.layers.getOrNull(layerIndex) ?: continue
             val activeClip = layer.clips.find { clip ->
@@ -87,17 +118,14 @@ object VideoFrameEngine {
             val rawFrame = extractRawClipFrame(context, activeClip, currentTimelineMs, canvasSize)
                 ?: continue
 
-            // 1. Chetlardan qirqish (Crop)
             val croppedFrame = applyCrop(rawFrame, activeClip)
 
-            // 2. Tanlangan keraksiz ranglarni aniq o'chirish (Chroma Key)
             val keyedFrame = if (activeClip.removedColors.isNotEmpty()) {
                 applyMultiColorRemoval(croppedFrame, activeClip.removedColors, activeClip.colorTolerance)
             } else {
                 croppedFrame
             }
 
-            // 3. Boshlang'ich va oxirgi holat (Keyframe) orasidagi oraliq harakatni hisoblash
             val progress = if (activeClip.timelineDurationMs > 0L) {
                 ((currentTimelineMs - activeClip.timelineStartMs).toFloat() / activeClip.timelineDurationMs.toFloat())
                     .coerceIn(0f, 1f)
@@ -110,16 +138,12 @@ object VideoFrameEngine {
                 progress
             )
 
-            // Kadrni kvadrat sahnaga joylashtirish (shaffoflik saqlanadi)
             drawTransformedBitmap(canvas, keyedFrame, currentTransform, canvasSize)
         }
 
         return output
     }
 
-    /**
-     * 3-tugma (Qirqish): Chetlardan belgilangan foiz bo'yicha kadrni kesadi.
-     */
     fun applyCrop(source: Bitmap, clip: VideoClip): Bitmap {
         val bounds = clip.cropBounds
         val leftPx = (source.width * bounds.left.coerceIn(0f, 0.45f)).toInt()
@@ -136,10 +160,6 @@ object VideoFrameEngine {
         return Bitmap.createBitmap(source, leftPx, topPx, cropW, cropH)
     }
 
-    /**
-     * 2-tugma (Ranglarni o'chirish): Faqat ro'yxatdagi tanlangan ranglarni shaffof qiladi,
-     * boshqa ranglarga tegmaydi. Shaffof qilingan joydan orqa qatlam ko'rinadi.
-     */
     fun applyMultiColorRemoval(
         source: Bitmap,
         colorsToRemove: List<Int>,
@@ -150,7 +170,6 @@ object VideoFrameEngine {
         val pixels = IntArray(width * height)
         source.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        // Faqat aynan tanlangan rang va uning video siqilishidagi juda yaqin soyalarini (6%) oladi
         val effectiveTolerance = tolerance.coerceIn(0.02f, 0.12f)
         val maxDistance = 441.67f * effectiveTolerance
 
@@ -183,10 +202,6 @@ object VideoFrameEngine {
         return result
     }
 
-    /**
-     * 1-tugma (Bosh va oxirgi holat): Ijro davomida birinchi joydan ikkinchi joygacha
-     * barcha oraliq harakatlarni silliq to'ldiradi.
-     */
     fun interpolateTransform(start: ClipTransform, end: ClipTransform, t: Float): ClipTransform {
         return ClipTransform(
             offsetX = start.offsetX + (end.offsetX - start.offsetX) * t,
