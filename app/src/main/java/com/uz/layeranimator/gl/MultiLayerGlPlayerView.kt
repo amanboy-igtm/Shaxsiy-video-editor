@@ -44,7 +44,6 @@ fun MultiLayerGlPlayerView(
 
     val renderer = remember {
         GlLayerRenderer { surfaceTextures ->
-            // ExoPlayer faqat Main Thread da chaqirilishi shart (aks holda ilova yopiladi)
             mainHandler.post {
                 try {
                     surfaceTextures.forEachIndexed { idx, st ->
@@ -70,20 +69,46 @@ fun MultiLayerGlPlayerView(
             renderer.release()
         }
     }
-        LaunchedEffect(projectVersion, currentTimeMs, isPlaying, surfaces[0], surfaces[1], surfaces[2]) {
+        // Play / Pause bosilganda 3 ta pleyerni bir lahzada ishga tushirish yoki to'xtatish
+    LaunchedEffect(isPlaying) {
+        for (layerIdx in 0..2) {
+            try {
+                val player = players[layerIdx]
+                val activeClip = project.layers.getOrNull(layerIdx)?.clips?.find { clip ->
+                    currentTimeMs >= clip.timelineStartMs && currentTimeMs <= clip.timelineEndMs
+                }
+                if (isPlaying && activeClip != null) {
+                    val elapsedInClip = (currentTimeMs - activeClip.timelineStartMs).coerceAtLeast(0L)
+                    val targetSourceMs = (activeClip.sourceStartMs + (elapsedInClip * activeClip.speed).toLong())
+                        .coerceIn(activeClip.sourceStartMs, activeClip.sourceEndMs)
+                    player.seekTo(targetSourceMs)
+                    player.playWhenReady = true
+                    player.play()
+                } else {
+                    player.playWhenReady = false
+                    player.pause()
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    // Vaqt siljiganda videolarni sinxronlashtirish
+    LaunchedEffect(projectVersion, currentTimeMs, surfaces[0], surfaces[1], surfaces[2]) {
         renderer.currentProject = project
         renderer.currentTimeMs = currentTimeMs
 
         for (layerIdx in 0..2) {
             try {
                 val player = players[layerIdx]
-                val layer = project.layers.getOrNull(layerIdx)
-                val activeClip = layer?.clips?.find { clip ->
+                val activeClip = project.layers.getOrNull(layerIdx)?.clips?.find { clip ->
                     currentTimeMs >= clip.timelineStartMs && currentTimeMs <= clip.timelineEndMs
                 }
 
                 if (activeClip == null) {
-                    if (player.isPlaying) player.pause()
+                    if (player.isPlaying || player.playWhenReady) {
+                        player.playWhenReady = false
+                        player.pause()
+                    }
                     continue
                 }
 
@@ -102,26 +127,27 @@ fun MultiLayerGlPlayerView(
                     .coerceIn(activeClip.sourceStartMs, activeClip.sourceEndMs)
 
                 if (isPlaying) {
-                    if (!player.isPlaying) {
+                    if (!player.playWhenReady) {
                         player.seekTo(targetSourceMs)
+                        player.playWhenReady = true
                         player.play()
-                    } else if (kotlin.math.abs(player.currentPosition - targetSourceMs) > 250L) {
+                    } else if (kotlin.math.abs(player.currentPosition - targetSourceMs) > 350L) {
                         player.seekTo(targetSourceMs)
                     }
                 } else {
-                    if (player.isPlaying) player.pause()
-                    if (kotlin.math.abs(player.currentPosition - targetSourceMs) > 40L) {
+                    if (player.isPlaying || player.playWhenReady) {
+                        player.playWhenReady = false
+                        player.pause()
+                    }
+                    if (kotlin.math.abs(player.currentPosition - targetSourceMs) > 35L) {
                         player.seekTo(targetSourceMs)
                     }
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            } catch (_: Exception) {}
         }
         glViewRef?.requestRender()
     }
-
-    LaunchedEffect(colorSampleRequest) {
+        LaunchedEffect(colorSampleRequest) {
         val req = colorSampleRequest ?: return@LaunchedEffect
         val view = glViewRef ?: return@LaunchedEffect
         view.queueEvent {
@@ -144,7 +170,8 @@ fun MultiLayerGlPlayerView(
         }
         view.requestRender()
     }
-        AndroidView(
+
+    AndroidView(
         factory = { ctx ->
             GLSurfaceView(ctx).apply {
                 setEGLContextClientVersion(2)
