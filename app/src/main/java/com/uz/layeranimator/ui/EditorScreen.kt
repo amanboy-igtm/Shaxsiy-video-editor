@@ -1,6 +1,5 @@
 package com.uz.layeranimator.ui
 
-import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,9 +28,7 @@ import com.uz.layeranimator.engine.TimelineEngine
 import com.uz.layeranimator.engine.VideoFrameEngine
 import com.uz.layeranimator.model.VideoClip
 import com.uz.layeranimator.model.VideoProject
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,11 +87,12 @@ fun EditorScreen(
     val totalDurationMs = remember(projectVersion) {
         TimelineEngine.getTotalProjectDurationMs(project)
     }
+
         LaunchedEffect(isPlaying) {
         while (isPlaying) {
-            delay(66L)
+            delay(33L)
             val maxEnd = TimelineEngine.getTotalProjectDurationMs(project)
-            val nextMs = greenPlayheadMs + 66L
+            val nextMs = greenPlayheadMs + 33L
             if (nextMs >= maxEnd) {
                 greenPlayheadMs = 0L
                 currentPreviewMs = 0L
@@ -103,19 +101,6 @@ fun EditorScreen(
                 greenPlayheadMs = nextMs
                 currentPreviewMs = nextMs
             }
-        }
-    }
-
-    var compositeBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(projectVersion, currentPreviewMs) {
-        val hasAnyClip = project.layers.any { it.clips.isNotEmpty() }
-        if (hasAnyClip) {
-            val bmp = withContext(Dispatchers.Default) {
-                VideoFrameEngine.renderCompositeFrame(context, project, currentPreviewMs, 360)
-            }
-            compositeBitmap = bmp
-        } else {
-            compositeBitmap = null
         }
     }
 
@@ -186,7 +171,10 @@ fun EditorScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             InteractivePreviewSquare(
-                compositeBitmap = compositeBitmap,
+                project = project,
+                projectVersion = projectVersion,
+                currentTimeMs = currentPreviewMs,
+                isPlaying = isPlaying,
                 selectedClip = selectedClip,
                 toolMode = editToolMode,
                 onTransformUpdated = { isStart, newTransform ->
@@ -237,6 +225,7 @@ fun EditorScreen(
                     .weight(1f)
                     .padding(8.dp)
             )
+
                         BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -358,7 +347,8 @@ fun EditorScreen(
                                             }
                                         }
                                     }
-                                                     val redLineOffsetDp = secondWidthDp * (redLineMs / 1000f)
+
+                                                  val redLineOffsetDp = secondWidthDp * (redLineMs / 1000f)
                                     Box(
                                         modifier = Modifier
                                             .zIndex(5f)
@@ -442,6 +432,7 @@ fun EditorScreen(
                             }
                         }
                     }
+
                                         Column(
                         modifier = Modifier
                             .width(plusButtonsColumnWidth)
@@ -556,6 +547,7 @@ fun EditorScreen(
                                 softWrap = false
                             )
                         }
+
                                                 if (selectedClip != null && selectedClipLayerIndex != -1 && !isTimelineScrollMode) {
                             if (selectedClipLayerIndex > 0) {
                                 FilledIconButton(
@@ -687,3 +679,4 @@ private fun ToolActionChip(
         )
     }
 }
+
