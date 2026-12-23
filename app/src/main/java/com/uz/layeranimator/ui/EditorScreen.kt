@@ -50,10 +50,9 @@ fun EditorScreen(
         onProjectChanged(project)
     }
 
-    // 3 ta lentaning ham ustida turadigan UMUMIY YASHIL CHIZIQ vaqti (ms)
     var greenPlayheadMs by remember { mutableLongStateOf(0L) }
+    var currentPreviewMs by remember { mutableLongStateOf(0L) }
 
-    // Har bir lenta uchun alohida bo'lish (qizil) chiziqchasi vaqti (ms)
     val layerRedLinesMs = remember { mutableStateListOf(0L, 0L, 0L) }
     var activeLayerIndex by remember { mutableIntStateOf(0) }
 
@@ -91,29 +90,28 @@ fun EditorScreen(
     val totalDurationMs = remember(projectVersion) {
         TimelineEngine.getTotalProjectDurationMs(project)
     }
-
-        // Play tugmasi bosilganda umumiy yashil chiziqni yurgizadi
-    LaunchedEffect(isPlaying) {
+        LaunchedEffect(isPlaying) {
         while (isPlaying) {
-            delay(100L)
+            delay(66L)
             val maxEnd = TimelineEngine.getTotalProjectDurationMs(project)
-            val nextMs = greenPlayheadMs + 100L
+            val nextMs = greenPlayheadMs + 66L
             if (nextMs >= maxEnd) {
                 greenPlayheadMs = 0L
+                currentPreviewMs = 0L
                 isPlaying = false
             } else {
                 greenPlayheadMs = nextMs
+                currentPreviewMs = nextMs
             }
         }
     }
 
-    // Kvadrat oynada doim umumiy yashil chiziq turgan lahzadagi 3 ta qatlam ko'rinadi
     var compositeBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(projectVersion, greenPlayheadMs) {
+    LaunchedEffect(projectVersion, currentPreviewMs) {
         val hasAnyClip = project.layers.any { it.clips.isNotEmpty() }
         if (hasAnyClip) {
             val bmp = withContext(Dispatchers.Default) {
-                VideoFrameEngine.renderCompositeFrame(context, project, greenPlayheadMs, 480)
+                VideoFrameEngine.renderCompositeFrame(context, project, currentPreviewMs, 360)
             }
             compositeBitmap = bmp
         } else {
@@ -127,7 +125,7 @@ fun EditorScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = TimelineEngine.formatPreciseTime(greenPlayheadMs),
+                        text = TimelineEngine.formatPreciseTime(currentPreviewMs),
                         color = Color(0xFF00E676),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
@@ -147,8 +145,11 @@ fun EditorScreen(
                 },
                 actions = {
                     IconButton(onClick = {
-                        if (!isPlaying && greenPlayheadMs >= totalDurationMs - 100L) {
-                            greenPlayheadMs = 0L
+                        if (!isPlaying) {
+                            if (greenPlayheadMs >= totalDurationMs - 100L) {
+                                greenPlayheadMs = 0L
+                            }
+                            currentPreviewMs = greenPlayheadMs
                         }
                         isPlaying = !isPlaying
                         editToolMode = EditToolMode.NONE
@@ -200,7 +201,10 @@ fun EditorScreen(
                 },
                 onConfirmStartKeyframe = {
                     editToolMode = EditToolMode.KEYFRAME_END
-                    selectedClip?.let { greenPlayheadMs = it.timelineEndMs }
+                    selectedClip?.let {
+                        greenPlayheadMs = it.timelineEndMs
+                        currentPreviewMs = it.timelineEndMs
+                    }
                     notifyChanged()
                 },
                 onConfirmEndKeyframe = {
@@ -233,7 +237,6 @@ fun EditorScreen(
                     .weight(1f)
                     .padding(8.dp)
             )
-
                         BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -256,7 +259,6 @@ fun EditorScreen(
                             )
                     ) {
                         Column(modifier = Modifier.width(totalTimelineWidthDp)) {
-                            // TOZA SONIYALAR SHKALASI (1 dan 15 gacha, mayda raqamlarsiz)
                             Row(
                                 modifier = Modifier
                                     .width(totalTimelineWidthDp)
@@ -302,7 +304,6 @@ fun EditorScreen(
                                             activeLayerIndex = layerIdx
                                         }
                                 ) {
-                                    // Bo'laklarni o'ngga va chapga siljitish mumkin
                                     layer.clips.forEach { clip ->
                                         key(clip.id) {
                                             val startDp = secondWidthDp * (clip.timelineStartMs / 1000f)
@@ -357,9 +358,7 @@ fun EditorScreen(
                                             }
                                         }
                                     }
-
-                                                    // HAR BIR LENTANING ALOHIDA QIZIL BO'LISH CHIZIQCHASI
-                                    val redLineOffsetDp = secondWidthDp * (redLineMs / 1000f)
+                                                     val redLineOffsetDp = secondWidthDp * (redLineMs / 1000f)
                                     Box(
                                         modifier = Modifier
                                             .zIndex(5f)
@@ -370,12 +369,15 @@ fun EditorScreen(
                                                 if (!isTimelineScrollMode) {
                                                     detectDragGestures { change, dragAmount ->
                                                         change.consume()
+                                                        isPlaying = false
                                                         activeLayerIndex = layerIdx
                                                         val pxPerSecond = secondWidthDp.toPx().coerceAtLeast(1f)
                                                         val deltaMs = ((dragAmount.x / pxPerSecond) * 1000f).toLong()
                                                         val maxMs = TimelineEngine.getTotalProjectDurationMs(project)
                                                         val rawNewMs = (layerRedLinesMs[layerIdx] + deltaMs).coerceIn(0L, maxMs)
-                                                        layerRedLinesMs[layerIdx] = TimelineEngine.snapToTenthSecond(rawNewMs)
+                                                        val snapped = TimelineEngine.snapToTenthSecond(rawNewMs)
+                                                        layerRedLinesMs[layerIdx] = snapped
+                                                        currentPreviewMs = snapped
                                                     }
                                                 }
                                             },
@@ -400,7 +402,6 @@ fun EditorScreen(
                             }
                         }
 
-                        // UCHTA LENTANING HAM USTIDA TURADIGAN UMUMIY YASHIL CHIZIQ
                         val greenOffsetDp = secondWidthDp * (greenPlayheadMs / 1000f)
                         Box(
                             modifier = Modifier
@@ -417,7 +418,9 @@ fun EditorScreen(
                                             val deltaMs = ((dragAmount.x / pxPerSecond) * 1000f).toLong()
                                             val maxMs = TimelineEngine.getTotalProjectDurationMs(project)
                                             val rawNewMs = (greenPlayheadMs + deltaMs).coerceIn(0L, maxMs)
-                                            greenPlayheadMs = TimelineEngine.snapToTenthSecond(rawNewMs)
+                                            val snapped = TimelineEngine.snapToTenthSecond(rawNewMs)
+                                            greenPlayheadMs = snapped
+                                            currentPreviewMs = snapped
                                         }
                                     }
                                 },
@@ -439,9 +442,7 @@ fun EditorScreen(
                             }
                         }
                     }
-
-                    // O'ng chetda: 3 ta "+" tugmasi
-                    Column(
+                                        Column(
                         modifier = Modifier
                             .width(plusButtonsColumnWidth)
                             .padding(top = 22.dp),
@@ -474,7 +475,7 @@ fun EditorScreen(
                 }
             }
 
-                           Surface(
+            Surface(
                 color = Color(0xFF1A1A1A),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -555,8 +556,7 @@ fun EditorScreen(
                                 softWrap = false
                             )
                         }
-
-                        if (selectedClip != null && selectedClipLayerIndex != -1 && !isTimelineScrollMode) {
+                                                if (selectedClip != null && selectedClipLayerIndex != -1 && !isTimelineScrollMode) {
                             if (selectedClipLayerIndex > 0) {
                                 FilledIconButton(
                                     onClick = {
@@ -592,7 +592,6 @@ fun EditorScreen(
                                 }
                             }
 
-                            // ORTIQCHA BO'LAKNI BUTUNLAY O'CHIRISH TUGMASI
                             FilledIconButton(
                                 onClick = {
                                     project.layers.getOrNull(selectedClipLayerIndex)?.clips?.removeAll {
@@ -605,7 +604,7 @@ fun EditorScreen(
                                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFC62828)),
                                 modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.Default.Delete, contentDescription = "O'chirish", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -624,6 +623,7 @@ fun EditorScreen(
                                         editToolMode = EditToolMode.NONE
                                     } else {
                                         greenPlayheadMs = selectedClip.timelineStartMs
+                                        currentPreviewMs = selectedClip.timelineStartMs
                                         editToolMode = EditToolMode.KEYFRAME_START
                                     }
                                 },
@@ -649,7 +649,7 @@ fun EditorScreen(
                                 label = "4. Tezlik",
                                 isActive = editToolMode == EditToolMode.SPEED,
                                 onClick = {
-                                                        editToolMode = if (editToolMode == EditToolMode.SPEED) EditToolMode.NONE else EditToolMode.SPEED
+                                    editToolMode = if (editToolMode == EditToolMode.SPEED) EditToolMode.NONE else EditToolMode.SPEED
                                 },
                                 modifier = Modifier.weight(1f)
                             )
