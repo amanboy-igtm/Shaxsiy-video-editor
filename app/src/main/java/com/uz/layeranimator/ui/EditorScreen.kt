@@ -87,7 +87,6 @@ fun EditorScreen(
     val totalDurationMs = remember(projectVersion) {
         TimelineEngine.getTotalProjectDurationMs(project)
     }
-
         LaunchedEffect(isPlaying) {
         while (isPlaying) {
             delay(33L)
@@ -225,7 +224,6 @@ fun EditorScreen(
                     .weight(1f)
                     .padding(8.dp)
             )
-
                         BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -299,6 +297,7 @@ fun EditorScreen(
                                             val widthDp = (secondWidthDp * (clip.timelineDurationMs / 1000f)).coerceAtLeast(16.dp)
                                             val isClipSelected = clip.id == selectedClipId
                                             val latestClip by rememberUpdatedState(clip)
+                                            val originIdx = clip.originLayerIndex.coerceIn(0, 2)
 
                                             Box(
                                                 modifier = Modifier
@@ -307,7 +306,7 @@ fun EditorScreen(
                                                     .fillMaxHeight()
                                                     .padding(vertical = 3.dp)
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .background(layerColors[layerIdx])
+                                                    .background(layerColors[originIdx])
                                                     .border(
                                                         width = if (isClipSelected) 2.dp else 1.dp,
                                                         color = if (isClipSelected) Color.Yellow else Color.White.copy(alpha = 0.35f),
@@ -338,7 +337,7 @@ fun EditorScreen(
                                                 contentAlignment = Alignment.CenterStart
                                             ) {
                                                 Text(
-                                                    text = "${layerLabels[layerIdx]} (${clip.speed}x)",
+                                                    text = "${layerLabels[originIdx]} (${clip.speed}x)",
                                                     color = Color.White,
                                                     fontSize = 10.sp,
                                                     maxLines = 1,
@@ -347,8 +346,7 @@ fun EditorScreen(
                                             }
                                         }
                                     }
-
-                                                  val redLineOffsetDp = secondWidthDp * (redLineMs / 1000f)
+                                                                        val redLineOffsetDp = secondWidthDp * (redLineMs / 1000f)
                                     Box(
                                         modifier = Modifier
                                             .zIndex(5f)
@@ -432,7 +430,6 @@ fun EditorScreen(
                             }
                         }
                     }
-
                                         Column(
                         modifier = Modifier
                             .width(plusButtonsColumnWidth)
@@ -547,7 +544,6 @@ fun EditorScreen(
                                 softWrap = false
                             )
                         }
-
                                                 if (selectedClip != null && selectedClipLayerIndex != -1 && !isTimelineScrollMode) {
                             if (selectedClipLayerIndex > 0) {
                                 FilledIconButton(
@@ -679,4 +675,3 @@ private fun ToolActionChip(
         )
     }
 }
-
