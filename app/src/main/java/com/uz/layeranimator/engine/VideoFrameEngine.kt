@@ -8,18 +8,20 @@ import android.util.LruCache
 import com.uz.layeranimator.model.ClipTransform
 import com.uz.layeranimator.model.VideoClip
 import com.uz.layeranimator.model.VideoProject
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
 
 object VideoFrameEngine {
 
-    // Tezkor kadrlar keshi (ilova qotmasligi uchun 40 MB gacha kadrlarni xotirada saqlaydi)
-    private val frameCache = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
+    // 80 MB gacha kadrlarni tezkor RAM xotirada saqlovchi kesh
+    private val frameCache = object : LruCache<String, Bitmap>(80 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    private val durationCache = mutableMapOf<String, Long>()
-    private var activeRetrieverUri: String? = null
-    private var activeRetriever: MediaMetadataRetriever? = null
+    private val durationCache = ConcurrentHashMap<String, Long>()
+
+    // Har bir video URI uchun ALOHIDA retriever saqlanadi — shunda 3 ta qatlam bir-biriga xalaqit bermaydi!
+    private val retrieverPool = ConcurrentHashMap<String, MediaMetadataRetriever>()
 
     fun clearCache() {
         frameCache.evictAll()
@@ -41,69 +43,72 @@ object VideoFrameEngine {
         }
     }
 
-    @Synchronized
-    private fun getRetrieverFor(context: Context, uriString: String): MediaMetadataRetriever? {
-        if (activeRetrieverUri == uriString && activeRetriever != null) {
-            return activeRetriever
-        }
-        try { activeRetriever?.release() } catch (_: Exception) {}
+    private fun getRetrieverForUri(context: Context, uriString: String): MediaMetadataRetriever? {
+        retrieverPool[uriString]?.let { return it }
         return try {
             val r = MediaMetadataRetriever()
             r.setDataSource(context, Uri.parse(uriString))
-            activeRetriever = r
-            activeRetrieverUri = uriString
+            retrieverPool[uriString] = r
             r
         } catch (e: Exception) {
-            activeRetriever = null
-            activeRetrieverUri = null
             null
         }
     }
 
+    /**
+     * Har bir 66ms (~15 FPS) qadam uchun haqiqiy video kadrini oladi va keshlaydi.
+     * OPTION_CLOSEST ishlatilgani sababli video 3-4 FPS bo'lib qotib qolmaydi, silliq ijro etiladi.
+     */
     fun extractRawClipFrame(
         context: Context,
         clip: VideoClip,
         currentTimelineMs: Long,
-        targetSize: Int = 480
+        targetSize: Int = 360
     ): Bitmap? {
         val elapsedInTimeline = (currentTimelineMs - clip.timelineStartMs).coerceAtLeast(0L)
         val rawSourceMs = (clip.sourceStartMs + (elapsedInTimeline * clip.speed).toLong())
             .coerceIn(clip.sourceStartMs, clip.sourceEndMs)
 
-        // Kadrni 100ms qadamga yaxlitlaymiz — shunda kesh juda tez ishlaydi
-        val quantizedSourceMs = (rawSourceMs / 100L) * 100L
+        // 65ms (~15 FPS) qadamga yaxlitlash
+        val quantizedSourceMs = (rawSourceMs / 65L) * 65L
         val cacheKey = "${clip.videoUri}_${quantizedSourceMs}_$targetSize"
 
         frameCache.get(cacheKey)?.let { cached ->
             if (!cached.isRecycled) return cached
         }
 
-        val retriever = getRetrieverFor(context, clip.videoUri) ?: return null
-        return try {
-            val rawBitmap = retriever.getFrameAtTime(
-                quantizedSourceMs * 1000L,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-            ) ?: return null
-
-            val scaled = scaleBitmapKeepRatio(rawBitmap, targetSize)
-            if (scaled != rawBitmap && !rawBitmap.isRecycled) {
-                rawBitmap.recycle()
+        val retriever = getRetrieverForUri(context, clip.videoUri) ?: return null
+        return synchronized(retriever) {
+            // Ikkinchi marta keshni tekshiramiz (boshqa oqim yuklab ulgurgan bo'lishi mumkin)
+            frameCache.get(cacheKey)?.let { cached ->
+                if (!cached.isRecycled) return@synchronized cached
             }
-            frameCache.put(cacheKey, scaled)
-            scaled
-        } catch (e: Exception) {
-            null
+            try {
+                val rawBitmap = retriever.getFrameAtTime(
+                    quantizedSourceMs * 1000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST
+                ) ?: return@synchronized null
+
+                val scaled = scaleBitmapKeepRatio(rawBitmap, targetSize)
+                if (scaled != rawBitmap && !rawBitmap.isRecycled) {
+                    rawBitmap.recycle()
+                }
+                frameCache.put(cacheKey, scaled)
+                scaled
+            } catch (e: Exception) {
+                null
+            }
         }
     }
         /**
-     * Uchta qatlamni (0 -> eng tagi, 1 -> o'rta, 2 -> eng usti) qat'iy tartibda birlashtiradi.
-     * Qaysi bo'lak tanlanganidan qat'i nazar, har bir video faqat o'z qatlamida ko'rinadi.
+     * 3 ta qatlamning barchasini (0 -> eng tagi, 1 -> o'rta, 2 -> eng usti) birlashtiradi.
+     * Endi 3-qatlam (eng ustki) ham boshqa qatlamlar bilan bir vaqtda to'liq ijro etiladi!
      */
     fun renderCompositeFrame(
         context: Context,
         project: VideoProject,
         currentTimelineMs: Long,
-        canvasSize: Int = 480
+        canvasSize: Int = 360
     ): Bitmap {
         val output = Bitmap.createBitmap(canvasSize, canvasSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
