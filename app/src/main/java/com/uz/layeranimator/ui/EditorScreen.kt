@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.uz.layeranimator.engine.TimelineEngine
 import com.uz.layeranimator.engine.VideoFrameEngine
 import com.uz.layeranimator.model.VideoClip
@@ -49,6 +50,10 @@ fun EditorScreen(
         onProjectChanged(project)
     }
 
+    // 3 ta lentaning ham ustida turadigan UMUMIY YASHIL CHIZIQ vaqti (ms)
+    var greenPlayheadMs by remember { mutableLongStateOf(0L) }
+
+    // Har bir lenta uchun alohida bo'lish (qizil) chiziqchasi vaqti (ms)
     val layerRedLinesMs = remember { mutableStateListOf(0L, 0L, 0L) }
     var activeLayerIndex by remember { mutableIntStateOf(0) }
 
@@ -59,7 +64,6 @@ fun EditorScreen(
     val timelineScrollState = rememberScrollState()
 
     var isPlaying by remember { mutableStateOf(false) }
-    var playbackMs by remember { mutableLongStateOf(0L) }
 
     var pendingTargetLayer by remember { mutableIntStateOf(0) }
     val videoPickerLauncher = rememberLauncherForActivityResult(
@@ -76,7 +80,8 @@ fun EditorScreen(
             }
         }
     }
-        val selectedClip: VideoClip? = remember(projectVersion, selectedClipId) {
+
+    val selectedClip: VideoClip? = remember(projectVersion, selectedClipId) {
         project.layers.flatMap { it.clips }.find { it.id == selectedClipId }
     }
     val selectedClipLayerIndex: Int = remember(projectVersion, selectedClipId) {
@@ -87,27 +92,28 @@ fun EditorScreen(
         TimelineEngine.getTotalProjectDurationMs(project)
     }
 
-    LaunchedEffect(isPlaying, totalDurationMs) {
+        // Play tugmasi bosilganda umumiy yashil chiziqni yurgizadi
+    LaunchedEffect(isPlaying) {
         while (isPlaying) {
             delay(100L)
-            val nextMs = playbackMs + 100L
-            if (nextMs >= totalDurationMs) {
-                playbackMs = 0L
+            val maxEnd = TimelineEngine.getTotalProjectDurationMs(project)
+            val nextMs = greenPlayheadMs + 100L
+            if (nextMs >= maxEnd) {
+                greenPlayheadMs = 0L
                 isPlaying = false
             } else {
-                playbackMs = nextMs
+                greenPlayheadMs = nextMs
             }
         }
     }
 
-    val previewTimeMs = if (isPlaying) playbackMs else layerRedLinesMs[activeLayerIndex]
-
+    // Kvadrat oynada doim umumiy yashil chiziq turgan lahzadagi 3 ta qatlam ko'rinadi
     var compositeBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(projectVersion, previewTimeMs) {
+    LaunchedEffect(projectVersion, greenPlayheadMs) {
         val hasAnyClip = project.layers.any { it.clips.isNotEmpty() }
         if (hasAnyClip) {
             val bmp = withContext(Dispatchers.Default) {
-                VideoFrameEngine.renderCompositeFrame(context, project, previewTimeMs, 540)
+                VideoFrameEngine.renderCompositeFrame(context, project, greenPlayheadMs, 480)
             }
             compositeBitmap = bmp
         } else {
@@ -121,8 +127,8 @@ fun EditorScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = TimelineEngine.formatPreciseTime(previewTimeMs),
-                        color = Color.White,
+                        text = TimelineEngine.formatPreciseTime(greenPlayheadMs),
+                        color = Color(0xFF00E676),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -141,8 +147,8 @@ fun EditorScreen(
                 },
                 actions = {
                     IconButton(onClick = {
-                        if (!isPlaying) {
-                            playbackMs = layerRedLinesMs[activeLayerIndex]
+                        if (!isPlaying && greenPlayheadMs >= totalDurationMs - 100L) {
+                            greenPlayheadMs = 0L
                         }
                         isPlaying = !isPlaying
                         editToolMode = EditToolMode.NONE
@@ -150,7 +156,8 @@ fun EditorScreen(
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = "Play",
-                            tint = Color(0xFF4FC3F7)
+                            tint = Color(0xFF00E676),
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                     Button(
@@ -182,12 +189,20 @@ fun EditorScreen(
                 selectedClip = selectedClip,
                 toolMode = editToolMode,
                 onTransformUpdated = { isStart, newTransform ->
-                    selectedClip?.let {
-                        if (isStart) it.startTransform = newTransform else it.endTransform = newTransform
+                    selectedClip?.let { clip ->
+                        if (isStart) {
+                            clip.startTransform = newTransform.copy()
+                        } else {
+                            clip.endTransform = newTransform.copy()
+                        }
                         notifyChanged()
                     }
                 },
-                onConfirmStartKeyframe = { editToolMode = EditToolMode.KEYFRAME_END },
+                onConfirmStartKeyframe = {
+                    editToolMode = EditToolMode.KEYFRAME_END
+                    selectedClip?.let { greenPlayheadMs = it.timelineEndMs }
+                    notifyChanged()
+                },
                 onConfirmEndKeyframe = {
                     editToolMode = EditToolMode.NONE
                     notifyChanged()
@@ -206,7 +221,7 @@ fun EditorScreen(
                 },
                 onCropUpdated = { bounds ->
                     selectedClip?.let {
-                        it.cropBounds = bounds
+                        it.cropBounds = bounds.copy()
                         notifyChanged()
                     }
                 },
@@ -218,20 +233,21 @@ fun EditorScreen(
                     .weight(1f)
                     .padding(8.dp)
             )
+
                         BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF181818))
-                    .padding(vertical = 6.dp)
+                    .padding(vertical = 4.dp)
             ) {
-                val plusButtonsColumnWidth = 48.dp
+                val plusButtonsColumnWidth = 46.dp
                 val visibleTimelineWidth = (maxWidth - plusButtonsColumnWidth).coerceAtLeast(150.dp)
                 val secondWidthDp = visibleTimelineWidth / 15f
                 val totalSeconds = ((totalDurationMs / 1000L).toInt() + 1).coerceAtLeast(15)
                 val totalTimelineWidthDp = secondWidthDp * totalSeconds
 
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .width(visibleTimelineWidth)
                             .horizontalScroll(
@@ -239,41 +255,144 @@ fun EditorScreen(
                                 enabled = isTimelineScrollMode
                             )
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .width(totalTimelineWidthDp)
-                                .height(26.dp)
-                                .background(Color(0xFF222222))
-                        ) {
-                            for (sec in 0 until totalSeconds) {
+                        Column(modifier = Modifier.width(totalTimelineWidthDp)) {
+                            // TOZA SONIYALAR SHKALASI (1 dan 15 gacha, mayda raqamlarsiz)
+                            Row(
+                                modifier = Modifier
+                                    .width(totalTimelineWidthDp)
+                                    .height(22.dp)
+                                    .background(Color(0xFF222222)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                for (sec in 0 until totalSeconds) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(secondWidthDp)
+                                            .fillMaxHeight()
+                                            .border(0.5.dp, Color(0xFF333333)),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Text(
+                                            text = "${sec + 1}",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(start = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            val layerLabels = listOf("Tag", "O'rta", "Ust")
+                            val layerColors = listOf(Color(0xFF2E7D32), Color(0xFF1565C0), Color(0xFF6A1B9A))
+
+                            for (layerIdx in 0..2) {
+                                val layer = project.layers[layerIdx]
+                                val redLineMs = layerRedLinesMs[layerIdx]
+
                                 Box(
                                     modifier = Modifier
-                                        .width(secondWidthDp)
-                                        .fillMaxHeight()
+                                        .width(totalTimelineWidthDp)
+                                        .height(44.dp)
+                                        .padding(vertical = 2.dp)
+                                        .background(
+                                            if (activeLayerIndex == layerIdx) Color(0xFF262626) else Color(0xFF1C1C1C)
+                                        )
+                                        .clickable(enabled = !isTimelineScrollMode) {
+                                            activeLayerIndex = layerIdx
+                                        }
                                 ) {
-                                    Text(
-                                        text = "${sec + 1}",
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
+                                    // Bo'laklarni o'ngga va chapga siljitish mumkin
+                                    layer.clips.forEach { clip ->
+                                        key(clip.id) {
+                                            val startDp = secondWidthDp * (clip.timelineStartMs / 1000f)
+                                            val widthDp = (secondWidthDp * (clip.timelineDurationMs / 1000f)).coerceAtLeast(16.dp)
+                                            val isClipSelected = clip.id == selectedClipId
+                                            val latestClip by rememberUpdatedState(clip)
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .offset(x = startDp)
+                                                    .width(widthDp)
+                                                    .fillMaxHeight()
+                                                    .padding(vertical = 3.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(layerColors[layerIdx])
+                                                    .border(
+                                                        width = if (isClipSelected) 2.dp else 1.dp,
+                                                        color = if (isClipSelected) Color.Yellow else Color.White.copy(alpha = 0.35f),
+                                                        shape = RoundedCornerShape(6.dp)
+                                                    )
+                                                    .pointerInput(isTimelineScrollMode) {
+                                                        if (!isTimelineScrollMode) {
+                                                            detectDragGestures { change, dragAmount ->
+                                                                change.consume()
+                                                                activeLayerIndex = layerIdx
+                                                                selectedClipId = latestClip.id
+                                                                val pxPerSecond = secondWidthDp.toPx().coerceAtLeast(1f)
+                                                                val deltaMs = ((dragAmount.x / pxPerSecond) * 1000f).toLong()
+                                                                val newStart = TimelineEngine.snapToTenthSecond(
+                                                                    (latestClip.timelineStartMs + deltaMs).coerceAtLeast(0L)
+                                                                )
+                                                                latestClip.timelineStartMs = newStart
+                                                                notifyChanged()
+                                                            }
+                                                        }
+                                                    }
+                                                    .clickable(enabled = !isTimelineScrollMode) {
+                                                        activeLayerIndex = layerIdx
+                                                        selectedClipId = if (isClipSelected) null else clip.id
+                                                        editToolMode = EditToolMode.NONE
+                                                    }
+                                                    .padding(horizontal = 4.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                Text(
+                                                    text = "${layerLabels[layerIdx]} (${clip.speed}x)",
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                                    // HAR BIR LENTANING ALOHIDA QIZIL BO'LISH CHIZIQCHASI
+                                    val redLineOffsetDp = secondWidthDp * (redLineMs / 1000f)
+                                    Box(
                                         modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(start = 2.dp)
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .align(Alignment.BottomCenter)
-                                            .padding(horizontal = 1.dp),
-                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                            .zIndex(5f)
+                                            .offset(x = (redLineOffsetDp - 14.dp).coerceAtLeast(0.dp))
+                                            .width(28.dp)
+                                            .fillMaxHeight()
+                                            .pointerInput(layerIdx, isTimelineScrollMode) {
+                                                if (!isTimelineScrollMode) {
+                                                    detectDragGestures { change, dragAmount ->
+                                                        change.consume()
+                                                        activeLayerIndex = layerIdx
+                                                        val pxPerSecond = secondWidthDp.toPx().coerceAtLeast(1f)
+                                                        val deltaMs = ((dragAmount.x / pxPerSecond) * 1000f).toLong()
+                                                        val maxMs = TimelineEngine.getTotalProjectDurationMs(project)
+                                                        val rawNewMs = (layerRedLinesMs[layerIdx] + deltaMs).coerceIn(0L, maxMs)
+                                                        layerRedLinesMs[layerIdx] = TimelineEngine.snapToTenthSecond(rawNewMs)
+                                                    }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        for (tenth in 1..9) {
-                                            Text(
-                                                text = "$tenth",
-                                                color = Color(0xFF888888),
-                                                fontSize = 5.sp,
-                                                maxLines = 1,
-                                                softWrap = false
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val cx = size.width / 2f
+                                            drawLine(
+                                                color = Color.Red,
+                                                start = Offset(cx, 6f),
+                                                end = Offset(cx, size.height),
+                                                strokeWidth = 3.5f
+                                            )
+                                            drawCircle(
+                                                color = Color.Red,
+                                                radius = 6f,
+                                                center = Offset(cx, 6f)
                                             )
                                         }
                                     }
@@ -281,104 +400,51 @@ fun EditorScreen(
                             }
                         }
 
-                        val layerLabels = listOf("Tag", "O'rta", "Ust")
-                        val layerColors = listOf(Color(0xFF2E7D32), Color(0xFF1565C0), Color(0xFF6A1B9A))
-
-                        for (layerIdx in 0..2) {
-                            val layer = project.layers[layerIdx]
-                            val redLineMs = layerRedLinesMs[layerIdx]
-
-                            Box(
-                                modifier = Modifier
-                                    .width(totalTimelineWidthDp)
-                                    .height(44.dp)
-                                    .padding(vertical = 2.dp)
-                                    .background(
-                                        if (activeLayerIndex == layerIdx) Color(0xFF262626) else Color(0xFF1C1C1C)
-                                    )
-                                    .clickable(enabled = !isTimelineScrollMode) {
-                                        activeLayerIndex = layerIdx
+                        // UCHTA LENTANING HAM USTIDA TURADIGAN UMUMIY YASHIL CHIZIQ
+                        val greenOffsetDp = secondWidthDp * (greenPlayheadMs / 1000f)
+                        Box(
+                            modifier = Modifier
+                                .zIndex(10f)
+                                .offset(x = (greenOffsetDp - 16.dp).coerceAtLeast(0.dp))
+                                .width(32.dp)
+                                .height(154.dp)
+                                .pointerInput(isTimelineScrollMode) {
+                                    if (!isTimelineScrollMode) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            isPlaying = false
+                                            val pxPerSecond = secondWidthDp.toPx().coerceAtLeast(1f)
+                                            val deltaMs = ((dragAmount.x / pxPerSecond) * 1000f).toLong()
+                                            val maxMs = TimelineEngine.getTotalProjectDurationMs(project)
+                                            val rawNewMs = (greenPlayheadMs + deltaMs).coerceIn(0L, maxMs)
+                                            greenPlayheadMs = TimelineEngine.snapToTenthSecond(rawNewMs)
+                                        }
                                     }
-                            ) {
-                                layer.clips.forEach { clip ->
-                                    val startDp = secondWidthDp * (clip.timelineStartMs / 1000f)
-                                    val widthDp = (secondWidthDp * (clip.timelineDurationMs / 1000f)).coerceAtLeast(14.dp)
-                                    val isClipSelected = clip.id == selectedClipId
-
-                                    Box(
-                                        modifier = Modifier
-                                            .offset(x = startDp)
-                                            .width(widthDp)
-                                            .fillMaxHeight()
-                                            .padding(vertical = 3.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(layerColors[layerIdx])
-                                            .border(
-                                                width = if (isClipSelected) 2.dp else 1.dp,
-                                                color = if (isClipSelected) Color.Yellow else Color.White.copy(alpha = 0.3f),
-                                                shape = RoundedCornerShape(6.dp)
-                                            )
-                                            .clickable(enabled = !isTimelineScrollMode) {
-                                                activeLayerIndex = layerIdx
-                                                selectedClipId = if (isClipSelected) null else clip.id
-                                                editToolMode = EditToolMode.NONE
-                                            }
-                                            .padding(horizontal = 4.dp),
-                                        contentAlignment = Alignment.CenterStart
-                                    ) {
-                                        Text(
-                                            text = "${layerLabels[layerIdx]} (${clip.speed}x)",
-                                            color = Color.White,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                                                val redLineOffsetDp = secondWidthDp * (redLineMs / 1000f)
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = (redLineOffsetDp - 12.dp).coerceAtLeast(0.dp))
-                                        .width(24.dp)
-                                        .fillMaxHeight()
-                                        .pointerInput(layerIdx, isTimelineScrollMode, totalDurationMs) {
-                                            if (!isTimelineScrollMode) {
-                                                detectDragGestures { change, dragAmount ->
-                                                    change.consume()
-                                                    activeLayerIndex = layerIdx
-                                                    val pxPerSecond = secondWidthDp.toPx().coerceAtLeast(1f)
-                                                    val deltaMs = ((dragAmount.x / pxPerSecond) * 1000f).toLong()
-                                                    val rawNewMs = (layerRedLinesMs[layerIdx] + deltaMs)
-                                                        .coerceIn(0L, totalDurationMs)
-                                                    layerRedLinesMs[layerIdx] = TimelineEngine.snapToTenthSecond(rawNewMs)
-                                                }
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                        val cx = size.width / 2f
-                                        drawLine(
-                                            color = Color.Red,
-                                            start = Offset(cx, 4f),
-                                            end = Offset(cx, size.height),
-                                            strokeWidth = 3.5f
-                                        )
-                                        drawCircle(
-                                            color = Color.Red,
-                                            radius = 6f,
-                                            center = Offset(cx, 6f)
-                                        )
-                                    }
-                                }
+                                },
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val cx = size.width / 2f
+                                drawCircle(
+                                    color = Color(0xFF00E676),
+                                    radius = 9f,
+                                    center = Offset(cx, 10f)
+                                )
+                                drawLine(
+                                    color = Color(0xFF00E676),
+                                    start = Offset(cx, 10f),
+                                    end = Offset(cx, size.height),
+                                    strokeWidth = 4f
+                                )
                             }
                         }
                     }
 
+                    // O'ng chetda: 3 ta "+" tugmasi
                     Column(
                         modifier = Modifier
                             .width(plusButtonsColumnWidth)
-                            .padding(top = 26.dp),
+                            .padding(top = 22.dp),
                         verticalArrangement = Arrangement.SpaceEvenly,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -397,7 +463,7 @@ fun EditorScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = "Add video",
+                                        contentDescription = "Add",
                                         tint = Color.White,
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -406,17 +472,18 @@ fun EditorScreen(
                         }
                     }
                 }
-                        }
-                                    Surface(
+            }
+
+                           Surface(
                 color = Color(0xFF1A1A1A),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                     if (selectedClip != null && editToolMode == EditToolMode.SPEED) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 6.dp),
+                                .padding(bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -441,7 +508,7 @@ fun EditorScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
@@ -457,12 +524,12 @@ fun EditorScreen(
                                 }
                             },
                             enabled = !isTimelineScrollMode,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Bo'lish", fontSize = 12.sp, maxLines = 1)
+                            Text("Bo'lish", color = Color.White, fontSize = 11.sp, maxLines = 1, softWrap = false)
                         }
 
                         Button(
@@ -473,17 +540,19 @@ fun EditorScreen(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isTimelineScrollMode) Color(0xFFFF9800) else Color(0xFF2C2C2C)
+                                containerColor = if (isTimelineScrollMode) Color(0xFFFF9800) else Color(0xFF333333)
                             ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.Swipe, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Swipe, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (isTimelineScrollMode) "Aylantirish: ON" else "Lentani aylantirish",
+                                text = if (isTimelineScrollMode) "Aylantirish: ON" else "Aylantirish",
+                                color = Color.White,
                                 fontSize = 11.sp,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
@@ -500,7 +569,7 @@ fun EditorScreen(
                                         activeLayerIndex = selectedClipLayerIndex - 1
                                         notifyChanged()
                                     },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Up")
                                 }
@@ -517,10 +586,26 @@ fun EditorScreen(
                                         activeLayerIndex = selectedClipLayerIndex + 1
                                         notifyChanged()
                                     },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Down")
                                 }
+                            }
+
+                            // ORTIQCHA BO'LAKNI BUTUNLAY O'CHIRISH TUGMASI
+                            FilledIconButton(
+                                onClick = {
+                                    project.layers.getOrNull(selectedClipLayerIndex)?.clips?.removeAll {
+                                        it.id == selectedClip.id
+                                    }
+                                    selectedClipId = null
+                                    editToolMode = EditToolMode.NONE
+                                    notifyChanged()
+                                },
+                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFC62828)),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "O'chirish", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -535,10 +620,11 @@ fun EditorScreen(
                                 label = "1. Holat",
                                 isActive = editToolMode == EditToolMode.KEYFRAME_START || editToolMode == EditToolMode.KEYFRAME_END,
                                 onClick = {
-                                    editToolMode = if (editToolMode == EditToolMode.KEYFRAME_START || editToolMode == EditToolMode.KEYFRAME_END) {
-                                        EditToolMode.NONE
+                                    if (editToolMode == EditToolMode.KEYFRAME_START || editToolMode == EditToolMode.KEYFRAME_END) {
+                                        editToolMode = EditToolMode.NONE
                                     } else {
-                                        EditToolMode.KEYFRAME_START
+                                        greenPlayheadMs = selectedClip.timelineStartMs
+                                        editToolMode = EditToolMode.KEYFRAME_START
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
@@ -563,7 +649,7 @@ fun EditorScreen(
                                 label = "4. Tezlik",
                                 isActive = editToolMode == EditToolMode.SPEED,
                                 onClick = {
-                                    editToolMode = if (editToolMode == EditToolMode.SPEED) EditToolMode.NONE else EditToolMode.SPEED
+                                                        editToolMode = if (editToolMode == EditToolMode.SPEED) EditToolMode.NONE else EditToolMode.SPEED
                                 },
                                 modifier = Modifier.weight(1f)
                             )
